@@ -1,0 +1,22 @@
+{
+  "name": "inference-night-watch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local, crash-resumable reliability maintenance demo for a synthetic inference gateway",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "demo": "npm run build && node dist/src/cli.js demo",
+    "start": "node dist/src/cli.js",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.0",
+    "typescript": "5.9.3"
+  }
+}

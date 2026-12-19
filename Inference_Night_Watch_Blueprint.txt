@@ -1,0 +1,675 @@
+INFERENCE NIGHT WATCH: EXPERT IMPLEMENTATION BLUEPRINT
+====================================================
+
+My recommendation is to build an overnight reliability-maintenance system for an LLM gateway, not a general-purpose inference optimizer.
+
+The distinction matters:
+
+- Reliability maintenance: reproduce a broken fallback, prepare a fix, verify it and submit it for review.
+- Inference optimization: determine the best model across cost, latency and quality—an open-ended evaluation problem.
+
+The first is achievable, easier to demonstrate and better aligned with this hackathon.
+
+This is a proposed architecture, not a verified description of Omega’s current APIs. Confirm its checkpointing, scheduling and worker APIs against the official examples before implementation.
+
+
+1. DEFINE THE SCOPE BEFORE CHOOSING TECHNOLOGY
+--------------------------------------------
+
+Product contract
+
+Given an authorized sample inference gateway, Night Watch detects supported reliability regressions, reproduces them, delegates repairs to Tirion, verifies the result and prepares a pull request without modifying production.
+
+MVP supports three incidents:
+
+1) Broken fallback
+   Detection: Primary fails; expected fallback is not used.
+   Acceptable repair: Repair fallback control flow.
+
+2) Deadline mismatch
+   Detection: Retry/timeout configuration exceeds request budget.
+   Acceptable repair: Correct bounded configuration or deadline handling.
+
+3) Invalid model route
+   Detection: Selected model violates a declared capability requirement.
+   Acceptable repair: Repair route selection without weakening policy.
+
+Explicitly out of scope:
+
+- Production deployments or automatic merges.
+- Automatic provider onboarding.
+- Prompt optimization.
+- Fine-tuning.
+- Arbitrary code repair.
+- Changing security controls or evaluation thresholds.
+- Claiming model-quality improvements based on simulated providers.
+
+Definition of success: one supported incident completes the entire detect → reproduce → repair → verify → PR workflow, survives an interrupted run and produces an accurate report.
+
+
+2. PREREQUISITES
+----------------
+
+A. Rules and ownership
+
+Before engineering:
+
+- Register every team member.
+- Create a new public submission repository.
+- Use personal equipment and permitted code/data.
+- Make Tirion the main coding tool.
+- Record other coding tools in the README.
+- Plan a separate uninterrupted six-hour run.
+- Ensure no secrets or sensitive prompts enter the public repository.
+
+Do not copy your existing project into the submission unless its ownership and reuse are clearly permitted.
+
+B. Local tooling
+
+- Git: Branches, commits, isolated repair workspaces.
+- Node.js 22.18+, per event instructions: Omega starter/runtime compatibility.
+- TypeScript toolchain: Typed orchestration and sample gateway.
+- Tirion: Primary development tool and repair worker.
+- Omega packages: Agent orchestration and durable execution.
+- GitHub account: Public repo, CI and repair PRs.
+- SonarQube Cloud: Static analysis and quality gate.
+- Docker, optional: Stronger local execution isolation.
+
+Use the event-specified package scope:
+
+@future-agi/omega-core
+@future-agi/omega-sdk
+@future-agi/omega-memory
+
+Verify package versions and compatibility before installing. Prefer stable versions published at least seven days earlier where available, and commit the lockfile.
+
+Windows recommendation
+
+Choose one consistent execution environment:
+
+- Native Windows with PowerShell, if all required tooling works there.
+- WSL2, if you prefer Linux process and container tooling.
+
+Avoid mixing Windows and WSL Node installations, dependency directories and Git workspaces. Process termination and child-process cleanup need explicit testing on whichever platform you choose.
+
+C. Credentials
+
+Keep permissions separated.
+
+- GitHub integration: Only the permitted repository; enough to create repair branches/PRs.
+- Sonar analysis credential: Submit analysis through CI.
+- Sonar read credential, if required: Read analysis status.
+- Model credential: Only if using a hosted model.
+- Tirion model access: Authorized backend for coding.
+
+For the first version, manual PR publication is an acceptable development milestone. Add automated publication only after repair and verification work correctly.
+
+Do not give repair subprocesses access to publication credentials or unrelated host secrets.
+
+D. Knowledge you should be comfortable with
+
+- HTTP request deadlines and cancellation.
+- Retries, backoff and transient failures.
+- Git branches/worktrees and pull requests.
+- CI execution and asynchronous quality checks.
+- SQLite transactions.
+- Test doubles and fault injection.
+- Structured logs and basic latency metrics.
+
+You do not need Kubernetes for this MVP.
+
+
+3. RECOMMENDED ARCHITECTURE
+---------------------------
+
+Use a modular monolith, not microservices.
+
+NIGHT WATCH CONTROL PLANE
+
+Omega workflow:
+  Investigator → Repair coordinator → Verifier / Reporter
+        │                 │                    │
+        └────────── Durable task ledger ────────┘
+                          │
+                Evidence/artifact store
+
+The workflow interacts with:
+- Scenario runner → sample inference gateway.
+- Tirion worker → isolated workspace.
+- GitHub / Sonar.
+
+SAMPLE INFERENCE GATEWAY
+
+Route selection → deadline/retry handling → provider adapters
+                                                │
+                                                ▼
+                                  Deterministic fake providers
+                                  Optional live adapter later
+
+Important design principle
+
+Use agents for interpretation; use deterministic code for authority.
+
+LLM-assisted work:
+- Summarize failure evidence.
+- Explain likely cause.
+- Generate a patch through Tirion.
+- Write a readable handover.
+- Propose next steps.
+
+Deterministic work:
+- Decide whether a route violates policy.
+- Calculate deadline constraints.
+- Enforce editable-file restrictions.
+- Determine whether tests passed.
+- Enforce spend and retry limits.
+
+An LLM should not decide whether a failed test “really matters.”
+
+
+4. SUGGESTED TECHNOLOGY CHOICES
+------------------------------
+
+These are proposed choices for a new project, not assumptions about your current repository.
+
+- Language: TypeScript.
+  Reason: One language across Omega workflow and sample service.
+
+- HTTP gateway: Fastify or a small Node HTTP service.
+  Reason: Keep the target easy to test.
+
+- Configuration validation: JSON Schema with a validator.
+  Reason: Reject invalid configuration before execution.
+
+- Tests: Vitest or Node’s test runner.
+  Reason: Fast unit and integration tests.
+
+- Operational ledger: SQLite.
+  Reason: Transactions and straightforward local recovery.
+
+- Artifacts: Filesystem, JSON/JSONL.
+  Reason: Easy inspection and submission evidence.
+
+- CI: GitHub Actions.
+  Reason: Natural repo/PR integration.
+
+- Static analysis: SonarQube Cloud.
+  Reason: Required by the event.
+
+- UI: None initially.
+  Reason: CLI and report are enough.
+
+Select exact libraries only after checking compatibility and current documentation.
+
+Omega state versus application state
+
+Avoid maintaining two competing workflow engines.
+
+- Omega durability: execution checkpoints and agent handoffs.
+- Application ledger: findings, repair attempts, commits, analysis references and publication records.
+
+If Omega already supplies a suitable durable store, reuse it. The key is a clearly defined source of truth, not SQLite for its own sake.
+
+
+5. DESIGN THE TARGET GATEWAY FIRST
+---------------------------------
+
+The gateway needs enough behavior to fail realistically.
+
+Request path:
+
+Validate request
+    ↓
+Determine required capabilities
+    ↓
+Choose eligible route
+    ↓
+Establish overall request deadline
+    ↓
+Call primary provider
+    ↓
+Retry or fallback only if policy and budget permit
+    ↓
+Validate response
+    ↓
+Record sanitized metrics
+
+Example route configuration:
+
+{
+  "requestDeadlineMs": 5000,
+  "routes": {
+    "structured": {
+      "requiredCapabilities": ["json"],
+      "primary": "provider-a",
+      "fallbacks": ["provider-b"],
+      "attemptTimeoutMs": 1500,
+      "maxAttempts": 2
+    }
+  }
+}
+
+Define precisely whether maxAttempts counts attempts per provider or across the whole request. Ambiguous retry semantics cause real bugs.
+
+Deadline handling
+
+Use a single end-to-end deadline.
+
+For every attempt:
+
+remaining budget = request deadline − elapsed time
+
+attempt budget =
+  minimum(configured attempt timeout, remaining budget)
+
+Account for backoff and response processing. Do not begin another attempt if insufficient budget remains.
+
+A provider timeout should propagate cancellation where the adapter supports it. Returning an HTTP timeout while leaving expensive provider work running is not sufficient.
+
+Retry classification
+
+For the MVP:
+
+- Retry explicitly configured transient failures.
+- Do not retry authentication or validation errors.
+- Cap total attempts across retry/fallback paths.
+- Record every attempt under the same request ID.
+
+This prevents nested retries from multiplying calls unexpectedly.
+
+
+6. BUILD DETERMINISTIC FAULT INJECTION
+-------------------------------------
+
+Your demo should not depend on a real provider having an outage.
+
+Create fake adapters with controlled behavior:
+
+1) Healthy
+   Provider behavior: Returns valid response.
+   Assertion: Primary succeeds.
+
+2) Primary unavailable
+   Provider behavior: Returns a transient error.
+   Assertion: Approved fallback succeeds.
+
+3) Slow primary
+   Provider behavior: Waits beyond attempt timeout.
+   Assertion: Deadline is honored; cancellation is signaled.
+
+4) Invalid response
+   Provider behavior: Returns malformed structured output.
+   Assertion: Validation fails appropriately.
+
+5) Ineligible route
+   Provider behavior: Route chooses a non-JSON provider.
+   Assertion: Policy check rejects it.
+
+Use fake clocks for most timing tests. Keep a small number of real wall-clock integration checks to verify cancellation and process behavior.
+
+Separate two kinds of evidence
+
+Simulation proves:
+
+- Routing behavior.
+- Deadline logic.
+- Retry limits.
+- Recovery.
+- Verification workflow.
+
+Live evaluation is needed to measure:
+
+- Actual provider latency.
+- Real token consumption.
+- Model task quality.
+- Actual provider-specific behavior.
+
+Never present the former as evidence of the latter.
+
+
+7. DEFINE THE REPAIR CONTRACT
+-----------------------------
+
+Do not pass an unrestricted instruction such as:
+
+“Fix the gateway.”
+
+Pass a structured task.
+
+{
+  "findingId": "finding-001",
+  "category": "fallback_failure",
+  "baselineCommit": "<commit>",
+  "reproduction": {
+    "scenario": "primary_unavailable"
+  },
+  "allowedPaths": [
+    "gateway/src/fallback.ts"
+  ],
+  "protectedPaths": [
+    "verification/**",
+    ".github/**",
+    "policies/**"
+  ],
+  "acceptanceChecks": [
+    "fallback_succeeds",
+    "attempt_limit_preserved",
+    "route_policy_preserved"
+  ]
+}
+
+Enforcement must exist outside the prompt
+
+After Tirion exits:
+
+1. Inspect changed files.
+2. Reject edits outside the allowlist.
+3. Reject unexpected binaries or generated artifacts.
+4. Run protected acceptance tests from a trusted baseline.
+5. Reject changes that weaken controls.
+6. Run broader regression checks.
+
+The repair worker should operate in a disposable worktree or sandbox.
+
+A Git worktree isolates files; it is not a security boundary. Containers or another sandbox are needed if you want to restrict process/network access.
+
+For a hackathon MVP, limiting the system to your own trusted sample repository materially reduces risk.
+
+
+8. VERIFICATION PIPELINE
+------------------------
+
+Verification should be an ordered pipeline with explicit outcomes:
+
+1. Patch-scope validation
+2. Configuration/schema validation
+3. Type checking
+4. Unit tests
+5. Reproduction scenario
+6. Full supported scenario suite
+7. Static analysis / SonarQube
+8. Human-review artifact
+
+Outcomes
+
+Use more than passed and failed:
+
+- passed
+- failed
+- inconclusive
+- infrastructure_error
+- timed_out
+
+A Sonar service outage is not the same as a bad patch.
+
+SonarQube integration detail
+
+The scanner finishing does not necessarily mean analysis has finished.
+
+Your workflow must:
+
+1. Submit analysis.
+2. Record the analysis task reference.
+3. Wait for processing with bounded polling.
+4. Retrieve the applicable quality-gate result.
+5. Match the result to the candidate revision.
+
+Do not accept yesterday’s green main-branch gate as evidence for today’s repair.
+
+Verify which branch/PR analysis features are available for your SonarQube Cloud setup. The required passing main gate and candidate-patch verification are related but distinct concerns.
+
+If analysis requires a pushed branch, create a draft review artifact first and mark it ready only after all checks pass. Do not design around “never open a PR until CI passes” if your CI requires that PR to exist.
+
+
+9. DURABLE STATE AND RECOVERY
+-----------------------------
+
+A useful state model is:
+
+DISCOVERED
+    ↓
+REPRODUCED
+    ↓
+REPAIR_STARTED
+    ↓
+PATCH_READY
+    ↓
+VERIFYING
+    ↓
+VERIFIED
+    ↓
+PUBLICATION_PENDING
+    ↓
+REVIEW_READY
+    ↓
+REPORTED
+
+Additional states:
+
+REJECTED
+BLOCKED
+RETRY_PENDING
+FAILED
+
+Minimum ledger entities
+
+- Run: ID, start/end, mode, status, configuration hash.
+- Finding: Fingerprint, scenario, baseline revision, evidence.
+- Repair attempt: Finding ID, workspace, branch, commit, status.
+- Verification: Candidate revision, check, result, artifact reference.
+- External operation: Idempotency key, external ID, reconciliation status.
+- Event: Timestamp, run ID, task ID, event type.
+
+Prevent repeated repair attempts
+
+Fingerprint a finding using stable inputs such as:
+
+repository + relevant baseline revision
++ failure category + scenario version
+
+Do not create a new task every time the same scheduled check observes the same unresolved failure.
+
+External side effects need reconciliation
+
+For branch/PR creation:
+
+1. Persist the intended operation.
+2. Perform it using a stable task identifier.
+3. Save the external reference.
+4. After restart, search for the existing result before retrying.
+
+This handles a crash between “PR created” and “PR recorded.”
+
+Watch for orphan subprocesses
+
+If the orchestrator dies while Tirion or tests continue running, a restart must not blindly launch another worker in the same workspace.
+
+Define a policy:
+
+- Reattach only if supported reliably, or
+- Terminate/confirm termination of the old worker, inspect artifacts and restart the stage safely.
+
+Test this on your selected Windows or Linux environment.
+
+
+10. SECURITY AND RESOURCE CONTROLS
+----------------------------------
+
+Minimum controls
+
+- Repository allowlist.
+- Editable-path allowlist.
+- Protected verification and policy files.
+- No production credentials.
+- No automatic merge or deployment.
+- Redacted structured logs.
+- Bounded subprocess output and runtime.
+- Maximum repair attempts per finding.
+- Maximum concurrent repair workers: one initially.
+- Model-spend budget.
+- Explicit approval for live-provider evaluation.
+
+Treat all external content as untrusted
+
+Provider errors, issue descriptions and repository text can contain instructions.
+
+They should be treated as evidence, not authority to:
+
+- Execute commands.
+- Reveal credentials.
+- Expand permissions.
+- Change the repair policy.
+
+Logging model
+
+Useful event fields:
+
+timestamp
+run_id
+task_id
+stage
+event_type
+candidate_commit
+scenario_id
+duration_ms
+result
+artifact_reference
+
+Avoid raw prompts/responses by default. Store sanitized synthetic evidence for the public demo.
+
+
+11. PLAN OF ACTION
+-------------------
+
+Phase 1 — Validate the sponsor-tool integration
+
+Before building a large application:
+
+- Initialize the new repository with Tirion.
+- Run a minimal two-role Omega workflow.
+- Confirm checkpoint persistence across process restart.
+- Confirm noninteractive Tirion invocation.
+- Connect CI and SonarQube.
+- Capture initial demo footage.
+
+Exit criterion: a minimal workflow resumes after interruption, and real code receives analysis.
+
+This is the highest-risk integration step. Resolve it first.
+
+Phase 2 — Build the sample gateway
+
+- Implement provider adapter interface.
+- Add deterministic fake providers.
+- Add routing, deadlines and fallback.
+- Write scenario tests.
+- Establish a passing baseline.
+
+Exit criterion: healthy behavior and injected failures are reproducible.
+
+Phase 3 — Implement one repair loop
+
+Start with broken fallback only.
+
+- Detect the failure.
+- Reproduce it.
+- Create a structured repair task.
+- Invoke Tirion in an isolated workspace.
+- Verify the resulting patch.
+
+Exit criterion: a real generated patch fixes the scenario without changing protected checks.
+
+Phase 4 — Add durable orchestration
+
+- Persist task and evidence references.
+- Add finding deduplication.
+- Add bounded retries.
+- Reconcile Git and external analysis state.
+- Handle interrupted subprocesses.
+
+Exit criterion: repeated stop/restart tests do not create duplicate branches, PRs or conflicting workers.
+
+Phase 5 — Add review publication and reporting
+
+- Publish a review artifact.
+- Attach baseline/candidate evidence.
+- Generate the handover from ledger data.
+- Add failure and blocked-task sections.
+
+Exit criterion: a human can understand and review the change without reading raw agent conversations.
+
+Phase 6 — Expand narrowly
+
+Only after the first loop works:
+
+- Add deadline-mismatch repair.
+- Add route-policy regression repair.
+- Add optional budgeted live-provider checks if useful.
+
+Exit criterion: each supported category has a failing reproduction and protected acceptance tests.
+
+Phase 7 — Produce submission evidence
+
+- Run the uninterrupted six-hour unattended session.
+- Record a separate crash/restart demonstration.
+- Verify the required main-branch quality gate.
+- Review public artifacts for secrets.
+- Finish setup instructions and feedback.
+- Record the three-minute demo.
+
+Exit criterion: someone else can reproduce the project from the README.
+
+
+12. ACCEPTANCE TESTS I WOULD INSIST ON
+-------------------------------------
+
+- Primary returns transient failure:
+  Approved fallback executes.
+
+- Primary hangs:
+  Overall deadline is enforced.
+
+- Route lacks required capability:
+  Route rejected.
+
+- Tirion changes protected tests:
+  Candidate rejected.
+
+- Tirion produces no valid patch:
+  Attempt recorded; no success claim.
+
+- Tests fail:
+  No ready-for-review status.
+
+- Sonar analysis is unavailable:
+  Inconclusive/blocked, not passed.
+
+- Same finding appears repeatedly:
+  One active repair task.
+
+- Process stops after commit creation:
+  Existing commit reused.
+
+- Process stops after PR creation:
+  Existing PR found.
+
+- Repair worker exceeds runtime:
+  Worker stopped and task recorded.
+
+- Report generation retries:
+  Same report identity; no contradictory totals.
+
+
+FINAL RECOMMENDATION
+--------------------
+
+Build the first version as:
+
+A crash-safe fallback and deadline repair crew for a sample LLM gateway.
+
+Do not begin with a dashboard, Kubernetes deployment or automatic model-cost optimization.
+
+Your strongest engineering sequence is:
+
+Reproducible failure → constrained Tirion repair → independent verification → durable recovery → reviewable evidence.
+
+That is a credible DevOps/DevSecOps product and a focused hackathon submission.
